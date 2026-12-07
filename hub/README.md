@@ -7,6 +7,7 @@ tags:
   - qlora
   - text-generation
   - writing
+  - screenwriting
   - orson-welles
   - sft
 license: apache-2.0
@@ -17,17 +18,64 @@ pipeline_tag: text-generation
 
 # Welles
 
-**Welles** is a LoRA adapter on [`Qwen/Qwen3-8B`](https://huggingface.co/Qwen/Qwen3-8B) fine-tuned to write in the **tone of Orson Welles** — oratorical, cinematic, and deliberate.
+**Welles** is a LoRA adapter on [`Qwen/Qwen3-8B`](https://huggingface.co/Qwen/Qwen3-8B) for **long-form prose and screenplay craft** in an **Orson Welles–like register** — oratorical, cinematic, and deliberate.
 
 Not a chatbot. A writer.
 
+## What it does
+
+| Task | How to ask (user message) |
+|------|---------------------------|
+| **New prose** | `WRITE. New prose in Welles's voice.` + your brief |
+| **Restage a line** | `REWRITE. Restage this passage a different way. Keep the substance.` + flat text |
+| **Extend a scene** | `CONTINUE. Extend from these last lines without restarting.` + last lines |
+
+Training used **assistant-only loss** on chat `messages` — a system prompt defines the desk voice; the model learns completions, not user headers.
+
+## Try these prompts
+
+Use the [load snippet](#how-to-load) below. Paste each block as the **user** turn (keep the system prompt).
+
+**WRITE — camera as witness**
+
+```text
+WRITE. New prose in Welles's voice.
+
+Write a short essay on the camera as a witness.
+```
+
+**WRITE — radio mic**
+
+```text
+WRITE. New prose in Welles's voice.
+
+Describe a radio microphone in a dark studio.
+```
+
+**REWRITE — city lights**
+
+```text
+REWRITE. Restage this passage a different way. Keep the substance.
+
+The city looks pretty at night with all the lights on.
+```
+
+**CONTINUE — from a pause**
+
+```text
+CONTINUE. Extend from these last lines without restarting.
+
+Mid-span, he paused, with the city split like an argument.
+```
+
+More eval prompts live in the [GitHub repo](https://github.com/n0social/welles/blob/main/data/eval_prompts.json) (`data/eval_prompts.json`). A small **web showcase** for side-by-side tries is planned in that repo.
+
 ## Highlights
 
-- **Orson Welles register** — authority, cadence, and drama in the prose itself
-- **Cinematic long-form** — essays, narration, and scripts that hold a frame and land a point
-- **Rhetorical craft** — staged address, pause, and return; sentences with weight
-- **Built for length** — trained to sustain argument across long passages, not one-liners
-- **Drop-in LoRA** — sits on Qwen3-8B; small adapter, full base model underneath
+- **Desk voice** — WRITE / REWRITE / CONTINUE, not generic chat
+- **Cinematic prose** — concrete images, staged rhythm, naming sentences
+- **Script-aware mix** — gold Welles material + screenplay-style supervision (v2 Colab run)
+- **Drop-in LoRA** — small adapter on public Qwen3-8B
 
 ## Voice
 
@@ -35,13 +83,12 @@ Not a chatbot. A writer.
 - Concrete first — rooms, faces, light — then the naming sentence
 - Length when the scene needs it; no empty flourish
 
-
 ## This repo
 
-This is a **PEFT / LoRA adapter**, not a full merged model. Load `Qwen/Qwen3-8B`, then apply these weights.
+**PEFT / LoRA only.** Load `Qwen/Qwen3-8B`, then apply these weights.
 
 | File | Purpose |
-|---|---|
+|------|---------|
 | `adapter_model.safetensors` | LoRA weights |
 | `adapter_config.json` | PEFT config (base model, rank, targets) |
 | Tokenizer files | Qwen3 chat template alignment |
@@ -64,19 +111,23 @@ model = AutoModelForCausalLM.from_pretrained(
 )
 model = PeftModel.from_pretrained(model, adapter_id)
 
+system = (
+    "You are Welles, a writer in the voice of Orson Welles: "
+    "oratorical, cinematic, and deliberate.\n\n"
+    "Not a chatbot. A writer."
+)
+
 messages = [
-    {
-        "role": "system",
-        "content": (
-            "You are Welles, a writer in the voice of Orson Welles: "
-            "oratorical, cinematic, and deliberate."
-        ),
-    },
+    {"role": "system", "content": system},
     {
         "role": "user",
-        "content": "Write a short essay on the camera as a witness.",
+        "content": (
+            "WRITE. New prose in Welles's voice.\n\n"
+            "Write a short essay on the camera as a witness."
+        ),
     },
 ]
+
 prompt = tokenizer.apply_chat_template(
     messages,
     tokenize=False,
@@ -88,38 +139,35 @@ out = model.generate(**inputs, max_new_tokens=1024, do_sample=True, temperature=
 print(tokenizer.decode(out[0][inputs["input_ids"].shape[-1]:], skip_special_tokens=True))
 ```
 
-## Training (v2 recipe in this monorepo)
+## Training (current — Hub weights)
 
 | Item | Value |
-|---|---|
-| Method | QLoRA + LoRA on `Qwen/Qwen3-8B` |
-| LoRA | `r=16`, `alpha=32` |
-| Epochs | 3 |
-| Mix | Welles gold (×3) + style samples + capped LongWriter |
-
-See the GitHub README and `notebooks/welles_colab.ipynb`. Eval with `data/eval_checklist.md` before overwriting Hub weights.
-
-## Training (v1 — first Hub upload)
-
-| Item | Value |
-|---|---|
-| Base | `Qwen/Qwen3-8B` (Apache 2.0) |
-| Method | QLoRA (4-bit NF4) + LoRA |
+|------|--------|
+| Base | `Qwen/Qwen3-8B` |
+| Method | QLoRA (4-bit NF4) + LoRA, `assistant_only_loss` |
 | LoRA | `r=8`, `alpha=16`, dropout `0.05` |
 | Hardware | Google Colab Tesla T4 (16 GB) |
-| Precision | float16 compute |
-| Sequence length | 1024 |
-| Epochs | 1 |
-| Steps | 58 |
-| Batch | 1 × 8 gradient accumulation |
-| Optimizer | paged AdamW 8-bit |
+| Data | **488** chat examples (`train.jsonl` — Welles desk + script mix) |
+| Epochs | 2 (~**58** optimizer steps, `grad_accum=16`) |
+| `max_length` | 512 |
+| Precision | fp32 LoRA updates; float16 4-bit compute |
 
-Data: long-form English writing mixture (including a capped subset of [`zai-org/LongWriter-6k`](https://huggingface.co/datasets/zai-org/LongWriter-6k)) plus curated style material for a Welles-like register.
+Recipe and data prep: [github.com/n0social/welles](https://github.com/n0social/welles) (`scripts/train.py`, `data/ingest/COLAB_PREP.md`).
+
+## Training (v1 — earlier upload)
+
+| Item | Value |
+|------|--------|
+| LoRA | `r=8`, `alpha=16` |
+| Epochs | 1, 58 steps |
+| Mix | LongWriter cap + style material, 1024 `max_length` |
+
+Superseded by the current adapter for **WRITE / REWRITE / CONTINUE** desk tasks.
 
 ## Intended use
 
-- Essays, narration, scripts, and long-form prose in a Welles-like register
-- Rewrites that replace flat survey prose with staged, concrete argument
+- Essays, narration, scene prose, and rewrites in a Welles-like register
+- Screenplay-style continuation and restaging exercises
 
 ## Out of scope
 
@@ -129,15 +177,16 @@ Data: long-form English writing mixture (including a capped subset of [`zai-org/
 
 ## Limitations
 
-- v1 adapter — keep a strong system prompt; the base model still shows through
-- Trained at 1024 tokens; longer pieces work best in sections
-- Inspired by Welles’s public rhetorical style; not a verbatim clone of any one work
-- Set `enable_thinking=False` (or equivalent) so Qwen3 stays in writing mode
+- Keep the **system prompt** and **WRITE / REWRITE / CONTINUE** headers — the base model still shows through without them
+- v2 trained at **512** tokens; longer pieces work best in sections
+- **488** training rows — quality varies by task; eval before production use
+- Set `enable_thinking=False` so Qwen3 stays in writing mode
+- Inspired by Welles’s public rhetorical style; not a verbatim clone or estate-affiliated product
 
 ## License
 
 Adapter weights: **Apache 2.0**, same family as `Qwen/Qwen3-8B`.  
-“Welles” here names a writing voice inspired by Orson Welles’s public craft. It is not affiliated with or endorsed by his estate.
+“Welles” names a writing voice inspired by Orson Welles’s public craft.
 
 ## Citation
 
@@ -153,4 +202,5 @@ Adapter weights: **Apache 2.0**, same family as `Qwen/Qwen3-8B`.
 ## Links
 
 - Model: https://huggingface.co/n0social/welles
+- Code & eval prompts: https://github.com/n0social/welles
 - Base: https://huggingface.co/Qwen/Qwen3-8B
